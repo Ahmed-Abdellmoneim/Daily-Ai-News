@@ -1,0 +1,3 @@
+# The AI Radar app sync (workflow app-sync.yml): the email job's packages plus article-text extraction.
+-r requirements.txt
+trafilatura==2.4.0
