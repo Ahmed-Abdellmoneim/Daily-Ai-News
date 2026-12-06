@@ -1,8 +1,8 @@
 """Daily AI news digest.
 
 Collects new items from the sources in SOURCES, skips anything already
-reported (data/seen.json), writes a full report page to docs/, and emails
-a short headline digest. Everything here runs on free services.
+reported (data/seen.json), and emails the report: top headlines with summaries
+per category, then the rest as a list. Everything here runs on free services.
 """
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ from bs4 import BeautifulSoup
 
 ROOT = Path(__file__).resolve().parent
 SEEN_FILE = ROOT / "data" / "seen.json"
-DOCS = ROOT / "docs"
+SENT_FILE = ROOT / "data" / "last_sent.txt"  # date of the last email (for the catch-up run)
 
 HEADLINES_PER_CATEGORY = 5
 MAX_AGE_DAYS = 3          # ignore dated items older than this
@@ -174,6 +174,8 @@ def collect_rss(src):
             if com:
                 signals["hn_comments"] = int(com.group(1))
             app_summary = ""  # hnrss summaries are just the links and counts
+            raw = " · ".join(f"{v} {k}" for k, v in (("points", signals.get("hn_points")),
+                                                    ("comments", signals.get("hn_comments"))) if v is not None)
         content = (e.get("content") or [{}])[0].get("value") if e.get("content") else None
         out.append(item(
             src, title, link, raw, published, uid=e.get("id") or link,
@@ -276,85 +278,44 @@ def save_seen(seen: dict):
 
 # ---------------------------------------------------------------- rendering
 
-def pages_base_url() -> str:
-    repo = os.environ.get("GITHUB_REPOSITORY", "owner/daily-ai-news")
-    owner, name = repo.split("/", 1)
-    return f"https://{owner.lower()}.github.io/{name}/"
-
-
 def esc(s) -> str:
     return html.escape(s or "", quote=True)
 
 
-PAGE_CSS = """
-body{font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;max-width:760px;margin:0 auto;
-padding:24px 16px;color:#1f2328;background:#fff;line-height:1.5}
-h1{font-size:26px;margin:0 0 4px}h2{font-size:20px;margin:32px 0 8px;border-bottom:1px solid #d0d7de;padding-bottom:6px}
-.meta{color:#656d76;font-size:13px}.item{margin:14px 0}.item a.t{font-weight:600;color:#0969da;text-decoration:none}
-.item p{margin:4px 0 0;color:#424a53;font-size:14px}nav a{margin-right:12px}footer{margin-top:40px;color:#656d76;font-size:12px}
-@media (prefers-color-scheme:dark){body{background:#0d1117;color:#e6edf3}.item p{color:#c9d1d9}
-h2{border-color:#30363d}.item a.t{color:#58a6ff}}
-"""
-
-
-def render_page(date_str: str, grouped: dict, failures: list[str]) -> str:
-    parts = [f"<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'>",
-             "<meta name='viewport' content='width=device-width,initial-scale=1'>",
-             f"<title>AI news · {date_str}</title><style>{PAGE_CSS}</style></head><body>",
-             f"<h1>AI news · {date_str}</h1>",
-             "<p class='meta'><a href='index.html'>All reports</a></p><nav>"]
-    for key, label in CATEGORIES:
-        if grouped.get(key):
-            parts.append(f"<a href='#{key}'>{esc(label)} ({len(grouped[key])})</a>")
-    parts.append("</nav>")
-    for key, label in CATEGORIES:
-        items = grouped.get(key)
-        if not items:
-            continue
-        parts.append(f"<h2 id='{key}'>{esc(label)}</h2>")
-        for it in items:
-            score = f" · {it['score']} upvotes" if it["cat"] == "research" and it["score"] else ""
-            parts.append(
-                f"<div class='item'><a class='t' href='{esc(it['url'])}'>{esc(it['title'])}</a>"
-                f"<div class='meta'>{esc(it['source'])}{score}</div>"
-                + (f"<p>{esc(it['summary'])}</p>" if it["summary"] else "") + "</div>")
-    if failures:
-        parts.append(f"<footer>Couldn't reach today: {esc(', '.join(failures))}</footer>")
-    parts.append("</body></html>")
-    return "".join(parts)
-
-
-def render_index() -> str:
-    reports = sorted((p.stem for p in DOCS.glob("20??-??-??.html")), reverse=True)
-    links = "".join(f"<div class='item'><a class='t' href='{d}.html'>{d}</a></div>" for d in reports)
-    return (f"<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'>"
-            f"<meta name='viewport' content='width=device-width,initial-scale=1'>"
-            f"<title>Daily AI news</title><style>{PAGE_CSS}</style></head><body>"
-            f"<h1>Daily AI news</h1><p class='meta'>Every report, newest first.</p>{links}</body></html>")
-
-
-def render_email(date_str: str, grouped: dict, page_url: str) -> str:
+def render_email(date_str: str, grouped: dict, failures: list[str]) -> str:
+    """The whole report in the email: the top headlines of each category with a short
+    summary, then the rest of that category as a compact list."""
     s = ("font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;"
          "max-width:640px;margin:0 auto;color:#1f2328;line-height:1.45")
-    out = [f"<div style='{s}'>",
-           f"<h1 style='font-size:22px;margin:0 0 4px'>AI news · {date_str}</h1>",
-           f"<p style='color:#656d76;font-size:13px;margin:0 0 16px'>"
-           f"<a href='{page_url}' style='color:#0969da'>Open the full report with summaries →</a></p>"]
+    link = "color:#0969da;text-decoration:none"
+    muted = "color:#656d76;font-size:12px"
+    out = [f"<div style='{s}'>", f"<h1 style='font-size:22px;margin:0 0 4px'>AI news · {date_str}</h1>"]
+    jump = " · ".join(f"<a href='#{k}' style='{link}'>{esc(label)} ({len(grouped[k])})</a>"
+                      for k, label in CATEGORIES if grouped.get(k))
+    out.append(f"<p style='{muted};margin:0 0 8px'>{jump}</p>")
     for key, label in CATEGORIES:
         items = grouped.get(key)
         if not items:
             continue
-        out.append(f"<h2 style='font-size:17px;margin:22px 0 6px;border-bottom:1px solid #d0d7de;"
-                   f"padding-bottom:4px'>{esc(label)}</h2><ul style='padding-left:18px;margin:0'>")
+        out.append(f"<h2 id='{key}' style='font-size:17px;margin:22px 0 6px;border-bottom:1px solid #d0d7de;"
+                   f"padding-bottom:4px'>{esc(label)}</h2>")
         for it in items[:HEADLINES_PER_CATEGORY]:
-            out.append(f"<li style='margin:6px 0'><a href='{esc(it['url'])}' style='color:#0969da;"
-                       f"text-decoration:none'>{esc(it['title'])}</a> "
-                       f"<span style='color:#656d76;font-size:12px'>· {esc(it['source'])}</span></li>")
-        out.append("</ul>")
-        more = len(items) - HEADLINES_PER_CATEGORY
-        label_more = f"See {more} more and summaries" if more > 0 else "See summaries"
-        out.append(f"<p style='margin:6px 0 0;font-size:13px'><a href='{page_url}#{key}' "
-                   f"style='color:#0969da'>{label_more} →</a></p>")
+            score = f" · {it['score']} upvotes" if it["cat"] == "research" and it["score"] else ""
+            summary = (f"<div style='color:#424a53;font-size:13px;margin-top:2px'>{esc(it['summary'])}</div>"
+                       if it["summary"] else "")
+            out.append(f"<div style='margin:10px 0'><a href='{esc(it['url'])}' style='{link};font-weight:600'>"
+                       f"{esc(it['title'])}</a> <span style='{muted}'>· {esc(it['source'])}{score}</span>"
+                       f"{summary}</div>")
+        rest = items[HEADLINES_PER_CATEGORY:]
+        if rest:
+            out.append(f"<p style='{muted};margin:12px 0 4px'>More in this category</p>"
+                       "<ul style='padding-left:18px;margin:0'>")
+            for it in rest:
+                out.append(f"<li style='margin:4px 0;font-size:13px'><a href='{esc(it['url'])}' style='{link}'>"
+                           f"{esc(it['title'])}</a> <span style='{muted}'>· {esc(it['source'])}</span></li>")
+            out.append("</ul>")
+    if failures:
+        out.append(f"<p style='{muted};margin-top:28px'>Couldn't reach today: {esc(', '.join(failures))}</p>")
     out.append("</div>")
     return "".join(out)
 
@@ -397,7 +358,8 @@ def main() -> int:
     dry_run = os.environ.get("DRY_RUN") == "1"
     cairo = timezone(timedelta(hours=2))
     date_str = datetime.now(cairo).strftime("%Y-%m-%d")
-    if os.environ.get("SKIP_IF_SENT_TODAY") == "1" and (DOCS / f"{date_str}.html").exists():
+    if (os.environ.get("SKIP_IF_SENT_TODAY") == "1" and SENT_FILE.exists()
+            and SENT_FILE.read_text().strip() == date_str):
         print(f"Catch-up run: today's report ({date_str}) already went out.")
         return 0
     seen = load_seen()
@@ -433,20 +395,16 @@ def main() -> int:
         save_seen(seen)
         return 0
 
-    DOCS.mkdir(exist_ok=True)
-    (DOCS / f"{date_str}.html").write_text(render_page(date_str, grouped, failures))
-    (DOCS / "index.html").write_text(render_index())
-    (DOCS / ".nojekyll").touch()
-    page_url = f"{pages_base_url()}{date_str}.html"
-
     counts = ", ".join(f"{len(grouped[k])} {k}" for k, _ in CATEGORIES if grouped.get(k))
     subject = f"AI news {date_str}: {counts}"
-    body = render_email(date_str, grouped, page_url)
+    body = render_email(date_str, grouped, failures)
     if dry_run:
         (ROOT / "email_preview.html").write_text(body)
         print(f"DRY_RUN: wrote email_preview.html ({subject})")
     else:
         send_email(subject, body)
+        SENT_FILE.parent.mkdir(parents=True, exist_ok=True)
+        SENT_FILE.write_text(date_str + "\n")
         print(f"Sent: {subject}")
     save_seen(seen)
     return 0

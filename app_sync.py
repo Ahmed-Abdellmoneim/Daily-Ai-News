@@ -124,7 +124,8 @@ def item_payload(src: dict, it: dict) -> dict:
         "title": it["title"],
         "published_at": it.get("published"),
         "category": src["cat"],
-        "raw_summary": extra.get("raw_summary") or it.get("summary") or None,
+        # Hacker News "summaries" are only point counts, which the signals already carry.
+        "raw_summary": extra.get("raw_summary") or (it.get("summary") if src["id"] != "hacker-news" else None),
         "content": content,
         "content_source": "feed" if content else None,
         "image_url": extra.get("image_url"),

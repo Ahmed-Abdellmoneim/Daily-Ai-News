@@ -1,7 +1,7 @@
 # Daily AI news
 
 A free daily email with new AI headlines in four categories: model releases, research papers,
-general news, and tools. Each email links to a full report page with summaries, hosted on GitHub Pages.
+general news, and tools. The top five of each category come with a short summary; the rest follow as a list.
 
 Runs every day at about 8:00 AM Cairo time on GitHub Actions, with a catch-up run at about 9:40 AM in case
 GitHub skips the first one (it sometimes drops scheduled runs when busy). No email is sent on days with
@@ -18,8 +18,7 @@ email works the same with or without it.
    - `GMAIL_ADDRESS`: the Gmail address that sends the email
    - `GMAIL_APP_PASSWORD`: the 16-character app password
    - `REPORT_TO`: where the report goes (comma-separated for several)
-3. **GitHub Pages** (Settings → Pages): Source "Deploy from a branch", branch `main`, folder `/docs`.
-4. **Test run:** Actions → Daily AI news → Run workflow.
+3. **Test run:** Actions → Daily AI news → Run workflow.
 
 ## AI Radar app sync (optional)
 

@@ -23,7 +23,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.ref }}   # the branch as it is now, so a catch-up run sees the morning's report
+          ref: ${{ github.ref }}   # the branch as it is now, so a catch-up run sees the morning's send
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -36,11 +36,11 @@ jobs:
           REPORT_TO: ${{ secrets.REPORT_TO }}
           SKIP_IF_SENT_TODAY: ${{ github.event.schedule == '41 7 * * *' && '1' || '' }}
         run: python news.py
-      - name: Save report page and seen list
+      - name: Save the seen list
         run: |
           git config user.name "daily-ai-news bot"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add data docs
+          git add data
           git diff --cached --quiet && exit 0
           git commit -m "Report $(date -u +%F)"
           git pull --rebase --quiet || true
