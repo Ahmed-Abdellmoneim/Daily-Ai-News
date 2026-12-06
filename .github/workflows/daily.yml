@@ -2,7 +2,11 @@ name: Daily AI news
 
 on:
   schedule:
-    - cron: "0 6 * * *"   # 06:00 UTC = 8:00 AM Cairo (9:00 AM during Egypt's summer time)
+    # GitHub drops some scheduled runs at the top of the hour when it is busy (Dec 6's 06:00 run never
+    # started), so the email runs a few minutes past, with a catch-up run later that does nothing if
+    # today's report already went out.
+    - cron: "7 6 * * *"    # 06:07 UTC = 8:07 AM Cairo (9:07 AM during Egypt's summer time)
+    - cron: "41 7 * * *"   # catch-up
   workflow_dispatch: {}    # "Run workflow" button for a manual run
 
 permissions:
@@ -18,6 +22,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}   # the branch as it is now, so a catch-up run sees the morning's report
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -28,11 +34,14 @@ jobs:
           GMAIL_ADDRESS: ${{ secrets.GMAIL_ADDRESS }}
           GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
           REPORT_TO: ${{ secrets.REPORT_TO }}
+          SKIP_IF_SENT_TODAY: ${{ github.event.schedule == '41 7 * * *' && '1' || '' }}
         run: python news.py
       - name: Save report page and seen list
         run: |
           git config user.name "daily-ai-news bot"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add data docs
-          git diff --cached --quiet || git commit -m "Report $(date -u +%F)"
+          git diff --cached --quiet && exit 0
+          git commit -m "Report $(date -u +%F)"
+          git pull --rebase --quiet || true
           git push

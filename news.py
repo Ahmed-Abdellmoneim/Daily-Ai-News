@@ -47,35 +47,35 @@ AI_WORDS = re.compile(
     re.IGNORECASE,
 )
 
-# kind: rss | page | hf_papers | hf_models
+# kind: rss | page | hf_papers | hf_models. "id" is stable: the AI Radar app keys sources by it.
 SOURCES = [
     # New model releases
-    {"name": "OpenAI", "cat": "models", "kind": "rss", "url": "https://openai.com/news/rss.xml"},
-    {"name": "Google DeepMind", "cat": "models", "kind": "rss", "url": "https://deepmind.google/blog/rss.xml"},
-    {"name": "Google AI", "cat": "models", "kind": "rss", "url": "https://blog.google/technology/ai/rss/"},
-    {"name": "Anthropic", "cat": "models", "kind": "page", "url": "https://www.anthropic.com/news",
+    {"id": "openai", "name": "OpenAI", "cat": "models", "kind": "rss", "url": "https://openai.com/news/rss.xml"},
+    {"id": "google-deepmind", "name": "Google DeepMind", "cat": "models", "kind": "rss", "url": "https://deepmind.google/blog/rss.xml"},
+    {"id": "google-ai", "name": "Google AI", "cat": "models", "kind": "rss", "url": "https://blog.google/technology/ai/rss/"},
+    {"id": "anthropic", "name": "Anthropic", "cat": "models", "kind": "page", "url": "https://www.anthropic.com/news",
      "link_pattern": r"^/news/[a-z0-9-]+/?$"},
-    {"name": "Meta AI", "cat": "models", "kind": "page", "url": "https://ai.meta.com/blog/",
+    {"id": "meta-ai", "name": "Meta AI", "cat": "models", "kind": "page", "url": "https://ai.meta.com/blog/",
      "link_pattern": r"^(https://ai\.meta\.com)?/blog/[a-z0-9-]+/?$"},
-    {"name": "Mistral AI", "cat": "models", "kind": "page", "url": "https://mistral.ai/news",
+    {"id": "mistral-ai", "name": "Mistral AI", "cat": "models", "kind": "page", "url": "https://mistral.ai/news",
      "link_pattern": r"^(https://mistral\.ai)?/news/[a-z0-9-]+/?$"},
-    {"name": "Hugging Face trending", "cat": "models", "kind": "hf_models",
+    {"id": "hf-trending", "name": "Hugging Face trending", "cat": "models", "kind": "hf_models",
      "url": "https://huggingface.co/api/models?sort=trendingScore&direction=-1&limit=40&full=false"},
     # Research
-    {"name": "Hugging Face Daily Papers", "cat": "research", "kind": "hf_papers",
+    {"id": "hf-papers", "name": "Hugging Face Daily Papers", "cat": "research", "kind": "hf_papers",
      "url": "https://huggingface.co/api/daily_papers"},
     # General
-    {"name": "TechCrunch", "cat": "general", "kind": "rss",
+    {"id": "techcrunch", "name": "TechCrunch", "cat": "general", "kind": "rss",
      "url": "https://techcrunch.com/category/artificial-intelligence/feed/"},
-    {"name": "The Verge", "cat": "general", "kind": "rss",
+    {"id": "the-verge", "name": "The Verge", "cat": "general", "kind": "rss",
      "url": "https://www.theverge.com/rss/ai-artificial-intelligence/index.xml"},
-    {"name": "MIT Technology Review", "cat": "general", "kind": "rss",
+    {"id": "mit-tech-review", "name": "MIT Technology Review", "cat": "general", "kind": "rss",
      "url": "https://www.technologyreview.com/topic/artificial-intelligence/feed"},
-    {"name": "Hacker News", "cat": "general", "kind": "rss", "url": "https://hnrss.org/frontpage?points=150",
+    {"id": "hacker-news", "name": "Hacker News", "cat": "general", "kind": "rss", "url": "https://hnrss.org/frontpage?points=150",
      "ai_only": True},
     # Tools and open source
-    {"name": "Hugging Face blog", "cat": "tools", "kind": "rss", "url": "https://huggingface.co/blog/feed.xml"},
-    {"name": "GitHub blog", "cat": "tools", "kind": "rss", "url": "https://github.blog/ai-and-ml/feed/"},
+    {"id": "hf-blog", "name": "Hugging Face blog", "cat": "tools", "kind": "rss", "url": "https://huggingface.co/blog/feed.xml"},
+    {"id": "github-blog", "name": "GitHub blog", "cat": "tools", "kind": "rss", "url": "https://github.blog/ai-and-ml/feed/"},
 ]
 
 
@@ -115,7 +115,9 @@ def parse_date(value) -> datetime | None:
         return None
 
 
-def item(source, title, url, summary="", published=None, score=None, uid=None):
+def item(source, title, url, summary="", published=None, score=None, uid=None, **extra):
+    """One collected story. `extra` (fuller text, image, author, signals,
+    discussion link) is only used by the AI Radar app sync, never the email."""
     return {
         "id": uid or url,
         "title": clean_text(title, 200),
@@ -125,7 +127,24 @@ def item(source, title, url, summary="", published=None, score=None, uid=None):
         "cat": source["cat"],
         "published": published.isoformat() if published else None,
         "score": score,
+        "extra": {k: v for k, v in extra.items() if v not in (None, "", {}, [])},
     }
+
+
+HN_POINTS = re.compile(r"Points:\s*(\d+)", re.IGNORECASE)
+HN_COMMENTS = re.compile(r"#\s*Comments:\s*(\d+)", re.IGNORECASE)
+
+
+def entry_image(e) -> str | None:
+    for key in ("media_content", "media_thumbnail"):
+        for m in e.get(key) or []:
+            url = m.get("url")
+            if url and url.startswith("http"):
+                return url
+    for link in e.get("links") or []:
+        if link.get("rel") == "enclosure" and str(link.get("type", "")).startswith("image/"):
+            return link.get("href")
+    return None
 
 
 # ---------------------------------------------------------------- collectors
@@ -146,7 +165,25 @@ def collect_rss(src):
         link = e.get("link")
         if not link:
             continue
-        out.append(item(src, title, link, e.get("summary", ""), published, uid=e.get("id") or link))
+        raw = e.get("summary", "")
+        signals, app_summary = {}, raw
+        if src.get("id") == "hacker-news":
+            pts, com = HN_POINTS.search(raw or ""), HN_COMMENTS.search(raw or "")
+            if pts:
+                signals["hn_points"] = int(pts.group(1))
+            if com:
+                signals["hn_comments"] = int(com.group(1))
+            app_summary = ""  # hnrss summaries are just the links and counts
+        content = (e.get("content") or [{}])[0].get("value") if e.get("content") else None
+        out.append(item(
+            src, title, link, raw, published, uid=e.get("id") or link,
+            raw_summary=clean_text(app_summary, 2000) or None,
+            content=clean_text(content, 20000) if content and len(content) > 1500 else None,
+            image_url=entry_image(e),
+            author=e.get("author"),
+            discussion_url=e.get("comments") if src.get("id") == "hacker-news" else None,
+            signals=signals,
+        ))
     return out
 
 
@@ -183,11 +220,16 @@ def collect_hf_papers(src):
         pid = paper.get("id")
         if not pid:
             continue
+        abstract = paper.get("summary", "")
         out.append(item(
             src, paper.get("title") or entry.get("title", ""),
             f"https://huggingface.co/papers/{pid}",
-            paper.get("summary", ""), published,
+            abstract, published,
             score=paper.get("upvotes", 0), uid=f"hfpaper:{pid}",
+            raw_summary=clean_text(abstract, 2000),
+            content=clean_text(abstract, 20000),
+            image_url=entry.get("thumbnail") or paper.get("thumbnail"),
+            signals={"upvotes": paper.get("upvotes", 0) or 0, "comments": entry.get("numComments", 0) or 0},
         ))
     out.sort(key=lambda x: x["score"] or 0, reverse=True)
     return out
@@ -207,6 +249,8 @@ def collect_hf_models(src):
             src, mid, f"https://huggingface.co/{mid}",
             f"Trending {tag} on Hugging Face · {m.get('likes', 0)} likes", created,
             score=m.get("trendingScore"), uid=f"hfmodel:{mid}",
+            signals={k: v for k, v in (("likes", m.get("likes")), ("downloads", m.get("downloads")),
+                                       ("trending_score", m.get("trendingScore"))) if isinstance(v, (int, float))},
         ))
     return out
 
@@ -329,21 +373,39 @@ def send_email(subject: str, html_body: str):
 
 # ---------------------------------------------------------------- main
 
+def collect_all() -> tuple[list[tuple[dict, list]], list[str]]:
+    """Runs every collector. One broken source never stops the others."""
+    results, failures = [], []
+    for src in SOURCES:
+        try:
+            results.append((src, COLLECTORS[src["kind"]](src)))
+        except Exception as exc:
+            print(f"[warn] {src['name']}: {exc}", file=sys.stderr)
+            failures.append(src["name"])
+    return results, failures
+
+
 def main() -> int:
+    if "--app-only" in sys.argv:
+        # AI Radar app refresh: collect and sync. No email, seen list untouched.
+        import app_sync
+        if not app_sync.settings():
+            return app_sync.run([])  # explains what's missing, collects nothing
+        results, _ = collect_all()
+        return app_sync.run(results)
+
     dry_run = os.environ.get("DRY_RUN") == "1"
     cairo = timezone(timedelta(hours=2))
     date_str = datetime.now(cairo).strftime("%Y-%m-%d")
+    if os.environ.get("SKIP_IF_SENT_TODAY") == "1" and (DOCS / f"{date_str}.html").exists():
+        print(f"Catch-up run: today's report ({date_str}) already went out.")
+        return 0
     seen = load_seen()
     stamp = now_utc().isoformat()
 
-    new_items, failures = [], []
-    for src in SOURCES:
-        try:
-            found = COLLECTORS[src["kind"]](src)
-        except Exception as exc:  # one broken source must not stop the report
-            print(f"[warn] {src['name']}: {exc}", file=sys.stderr)
-            failures.append(src["name"])
-            continue
+    new_items = []
+    results, failures = collect_all()
+    for src, found in results:
         first_time = src["name"] not in seen["sources"]
         fresh = [it for it in found if it["id"] not in seen["items"]]
         for it in found:
