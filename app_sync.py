@@ -33,7 +33,10 @@ try:  # article text extraction; without it the AI works from feed text only
 except ImportError:  # pragma: no cover
     trafilatura = None
 
-USER_AGENT = "Mozilla/5.0 (compatible; ai-radar-sync/1.0; +https://github.com)"
+USER_AGENT = "Mozilla/5.0 (compatible; ai-radar-sync/1.0; +https://github.com)"  # for news sites
+# Supabase refuses secret keys from anything that looks like a browser, so the
+# pipeline calls must not send a "Mozilla/..." User-Agent.
+API_USER_AGENT = "ai-radar-sync/1.0 (python-requests)"
 HF_BASE = "https://huggingface.co"
 INGEST_BATCH = 50
 CONTENT_BATCH = 25
@@ -63,7 +66,7 @@ class Pipeline:
         self.url = base_url.rstrip("/") + "/functions/v1/pipeline"
         self.session = requests.Session()
         self.session.headers.update({"apikey": key, "Content-Type": "application/json",
-                                     "User-Agent": USER_AGENT})
+                                     "User-Agent": API_USER_AGENT})
 
     def call(self, action: str, timeout: int = 60, **payload) -> dict:
         body = json.dumps({"action": action, **payload}, ensure_ascii=False, default=str)
